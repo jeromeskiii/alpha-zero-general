@@ -1,7 +1,6 @@
 import sys
 import numpy as np
 
-sys.path.append('..')
 from Game import Game
 from .Connect4Logic import Board
 
@@ -60,7 +59,7 @@ class Connect4Game(Game):
         return [(board, pi), (board[:, ::-1], pi[::-1])]
 
     def stringRepresentation(self, board):
-        return board.tostring()
+        return board.tobytes()
 
     @staticmethod
     def display(board):

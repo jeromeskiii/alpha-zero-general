@@ -4,7 +4,6 @@ from typing import List, Tuple
 
 import numpy as np
 
-sys.path.append('../..')
 from rts.src.encoders import OneHotEncoder, NumericEncoder
 from utils import dotdict
 

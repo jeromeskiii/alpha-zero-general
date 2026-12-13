@@ -1,6 +1,5 @@
 from __future__ import print_function
 import sys
-sys.path.append('..')
 from Game import Game
 from .OthelloLogic import Board
 import numpy as np
@@ -65,9 +64,12 @@ class OthelloGame(Game):
             return 0
         if b.has_legal_moves(-player):
             return 0
-        if b.countDiff(player) > 0:
+        diff = b.countDiff(player)
+        if diff > 0:
             return 1
-        return -1
+        if diff < 0:
+            return -1
+        return 1e-4
 
     def getCanonicalForm(self, board, player):
         # return state if player==1, else return -state if player==-1

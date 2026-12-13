@@ -1,6 +1,5 @@
 from __future__ import print_function
 import sys
-sys.path.append('..')
 from Game import Game
 from .TicTacToeLogic import Board
 import numpy as np
@@ -100,7 +99,7 @@ class TicTacToeGame(Game):
 
     def stringRepresentation(self, board):
         # 8x8 numpy array (canonical board)
-        return board.tostring()
+        return board.tobytes()
 
     @staticmethod
     def display(board):

@@ -1,6 +1,5 @@
 from __future__ import print_function
 import sys
-sys.path.append('..')
 from Game import Game
 from .TaflLogic import Board
 import numpy as np
@@ -59,26 +58,49 @@ class TaflGame(Game):
         return board.done*player
 
     def getCanonicalForm(self, board, player):
-        b = board.getCopy()
-        # rules and objectives are different for the different players, so inverting board results in an invalid state.
-        return b
+        # Asymmetric game: keep board coordinates and turn parity intact;
+        # side-to-move is encoded explicitly in board.getPlanes() channel 1.
+        return board.getCopy()
 
     def getSymmetries(self, board, pi):
-        return [(board,pi)]
-        # mirror, rotational
-        #assert(len(pi) == self.n**4)  
-        #pi_board = np.reshape(pi[:-1], (self.n, self.n))
-        #l = []
+        # 8-fold dihedral (D4) symmetry on the n x n board and n^4 move policy
+        n = self.n
+        assert len(pi) == n ** 4
+        pi_4d = np.asarray(pi, dtype=np.float64).reshape((n, n, n, n), order='F')
 
-        #for i in range(1, 5):
-        #    for j in [True, False]:
-        #        newB = np.rot90(board, i)
-        #        newPi = np.rot90(pi_board, i)
-        #        if j:
-        #            newB = np.fliplr(newB)
-        #            newPi = np.fliplr(newPi)
-        #        l += [(newB, list(newPi.ravel()) + [pi[-1]])]
-        #return l
+        def transform_xy(x, y, rot, flip):
+            for _ in range(rot):
+                x, y = y, n - 1 - x
+            if flip:
+                x = n - 1 - x
+            return x, y
+
+        symmetries = []
+        for rot in range(4):
+            for flip in (False, True):
+                new_b = board.getCopy()
+                new_b.board = [
+                    [*transform_xy(x, y, rot, flip), t]
+                    for x, y, t in new_b.board
+                ]
+                new_b.pieces = [
+                    [*transform_xy(x, y, rot, flip), t] if x >= 0 else [x, y, t]
+                    for x, y, t in new_b.pieces
+                ]
+
+                new_pi_4d = np.zeros_like(pi_4d)
+                for x1 in range(n):
+                    for y1 in range(n):
+                        tx1, ty1 = transform_xy(x1, y1, rot, flip)
+                        for x2 in range(n):
+                            for y2 in range(n):
+                                val = pi_4d[x1, y1, x2, y2]
+                                if val != 0:
+                                    tx2, ty2 = transform_xy(x2, y2, rot, flip)
+                                    new_pi_4d[tx1, ty1, tx2, ty2] = val
+
+                symmetries.append((new_b, new_pi_4d.ravel(order='F').tolist()))
+        return symmetries
 
     def stringRepresentation(self, board):
         #print("->",str(board))

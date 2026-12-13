@@ -1,6 +1,5 @@
 from __future__ import print_function
 import sys
-sys.path.append('..')
 from Game import Game
 from .GobangLogic import Board
 import numpy as np
@@ -61,16 +60,16 @@ class GobangGame(Game):
             for h in range(self.n):
                 if (w in range(self.n - n + 1) and board[w][h] != 0 and
                         len(set(board[i][h] for i in range(w, w + n))) == 1):
-                    return board[w][h]
+                    return 1 if board[w][h] == player else -1
                 if (h in range(self.n - n + 1) and board[w][h] != 0 and
                         len(set(board[w][j] for j in range(h, h + n))) == 1):
-                    return board[w][h]
+                    return 1 if board[w][h] == player else -1
                 if (w in range(self.n - n + 1) and h in range(self.n - n + 1) and board[w][h] != 0 and
                         len(set(board[w + k][h + k] for k in range(n))) == 1):
-                    return board[w][h]
+                    return 1 if board[w][h] == player else -1
                 if (w in range(self.n - n + 1) and h in range(n - 1, self.n) and board[w][h] != 0 and
                         len(set(board[w + l][h - l] for l in range(n))) == 1):
-                    return board[w][h]
+                    return 1 if board[w][h] == player else -1
         if b.has_legal_moves():
             return 0
         return 1e-4
@@ -98,7 +97,7 @@ class GobangGame(Game):
 
     def stringRepresentation(self, board):
         # 8x8 numpy array (canonical board)
-        return board.tostring()
+        return board.tobytes()
 
     @staticmethod
     def display(board):

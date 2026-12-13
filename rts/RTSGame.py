@@ -5,7 +5,6 @@ import numpy as np
 
 from rts.src.config_class import CONFIG
 
-sys.path.append('..')
 from rts.src.Board import Board
 from rts.src.config import NUM_ENCODERS, NUM_ACTS, P_NAME_IDX, A_TYPE_IDX, TIME_IDX, FPS
 
@@ -191,7 +190,7 @@ class RTSGame:
         return return_list
 
     def stringRepresentation(self, board: np.ndarray):
-        return board.tostring()
+        return board.tobytes()
 
     def getScore(self, board: np.array, player: int):
         """

@@ -1,7 +1,6 @@
 import sys
 import numpy as np
 
-sys.path.append('..')
 from Game import Game
 from .DotsAndBoxesLogic import Board
 
@@ -51,7 +50,7 @@ class DotsAndBoxesGame(Game):
             return 0
 
         if b.pieces[0][-1] == b.pieces[1][-1]:
-            return -1 * player
+            return 1e-4
         else:
             player_1_won = b.pieces[0][-1] > b.pieces[1][-1]
             return 1*player if player_1_won else -1*player
@@ -106,7 +105,7 @@ class DotsAndBoxesGame(Game):
 
     def stringRepresentation(self, board):
         # 8x8 numpy array (canonical board)
-        return board.tostring()
+        return board.tobytes()
 
     @staticmethod
     def display(board):

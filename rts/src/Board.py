@@ -3,7 +3,6 @@ from typing import Any
 
 import numpy as np
 
-sys.path.append('../..')
 from rts.src.config import d_a_type, d_acts, A_TYPE_IDX, P_NAME_IDX, CARRY_IDX, MONEY_IDX, NUM_ACTS, ACTS_REV, NUM_ENCODERS, HEALTH_IDX, TIME_IDX
 
 """

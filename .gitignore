@@ -8,6 +8,10 @@
 # checkpoint
 checkpoints/
 
+# Double-Tap harness output
+double-tap/runs/
+__pycache__/
+
 # For PyCharm users
 .idea/
 

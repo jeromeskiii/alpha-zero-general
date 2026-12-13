@@ -1,0 +1,21 @@
+name: Double-Tap Tests
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  double-tap-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run double-tap fault-injection and unit tests
+        run: python3 -m unittest discover -s double-tap -v

@@ -72,7 +72,15 @@ def parse_args(argv=None):
         action="store_true",
         help="Keep OpenCode sessions in the local DB after exporting (default: delete after export)",
     )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help=f"Per-run timeout in seconds (default: {TIMEOUT_S})",
+    )
     args = parser.parse_args(argv)
+    if args.timeout is not None and args.timeout <= 0:
+        parser.error("--timeout must be positive")
     args.repo = args.repo.resolve()
     if not args.repo.is_dir():
         parser.error(f"--repo does not exist or is not a directory: {args.repo}")
@@ -384,7 +392,9 @@ def delete_session(session, repo, standalone=False):
     return {"session_deleted": True, "session_delete_error": None}
 
 
-def run_agent(label, repo, base, model, standalone=False, keep_sessions=False):
+def run_agent(label, repo, base, model, standalone=False, keep_sessions=False, timeout_s=None):
+    if timeout_s is None:
+        timeout_s = TIMEOUT_S
     run_id = f"run{label}-" + secrets.token_hex(4)
     nonce = make_nonce()
     session = f"ses-{run_id}"
@@ -412,7 +422,7 @@ def run_agent(label, repo, base, model, standalone=False, keep_sessions=False):
     timed_out = False
     with open(stdout_path, "wb") as out, open(stderr_path, "wb") as err:
         try:
-            proc = subprocess.run(cmd, cwd=repo, stdout=out, stderr=err, timeout=TIMEOUT_S)
+            proc = subprocess.run(cmd, cwd=repo, stdout=out, stderr=err, timeout=timeout_s)
             exit_code = proc.returncode
         except subprocess.TimeoutExpired:
             timed_out = True
@@ -439,10 +449,7 @@ def run_agent(label, repo, base, model, standalone=False, keep_sessions=False):
 
     session_info = analyze_sessions(events, session)
     provenance = export_session(session, repo, out_dir, standalone=standalone)
-    if keep_sessions:
-        cleanup = {"session_deleted": False, "session_delete_error": None}
-    else:
-        cleanup = delete_session(session, repo, standalone=standalone)
+    cleanup = {"session_deleted": False, "session_delete_error": None}
 
     text_segments, all_text_segments, finishes = [], [], []
     message_segments = {}
@@ -517,10 +524,16 @@ def run_agent(label, repo, base, model, standalone=False, keep_sessions=False):
         "last_message_trimmed": last_message_trimmed,
         "final_text": final_text,
         "final_trimmed": final_text.strip(),
-        "match": final_text.strip() == nonce,
-        "timeout_ok": (not timed_out) and exit_code != 124 and elapsed < TIMEOUT_S,
+        "match": _normalize(final_text) == _normalize(nonce),
+        "timeout_s": timeout_s,
+        "timeout_ok": (not timed_out) and exit_code != 124 and elapsed < timeout_s,
     }
-    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    meta_path = out_dir / "meta.json"
+    meta_path.write_text(json.dumps(meta, indent=2))
+    if not keep_sessions:
+        cleanup = delete_session(session, repo, standalone=standalone)
+        meta.update(cleanup)
+        meta_path.write_text(json.dumps(meta, indent=2))
     return meta
 
 
@@ -532,9 +545,10 @@ def check_run(run, strict=False):
         failures.append({"run": label, "criterion": criterion, "detail": detail})
 
     if not run["timeout_ok"]:
+        limit = run.get("timeout_s", TIMEOUT_S)
         fail(
             "timeout",
-            f"timed out after {TIMEOUT_S}s (elapsed={run['elapsed_s']}s, exit_code={run['exit_code']})",
+            f"timed out after {limit}s (elapsed={run['elapsed_s']}s, exit_code={run['exit_code']})",
         )
     elif run["exit_code"] != 0:
         fail("exit_code", f"expected exit code 0, got {run['exit_code']}")
@@ -558,7 +572,7 @@ def check_run(run, strict=False):
     if "stop" not in run["finish_reasons"]:
         fail("finish_reason", f"expected 'stop' in finish_reasons, got {run['finish_reasons']}")
 
-    if run["final_trimmed"] != run["nonce"]:
+    if _normalize(run["final_trimmed"]) != _normalize(run["nonce"]):
         fail("nonce_match", f"expected {run['nonce']!r}, got {run['final_trimmed']!r}")
 
     if run["session_export_error"]:
@@ -573,6 +587,12 @@ def check_run(run, strict=False):
             fail(
                 "session_title",
                 f"expected server title {run['correlation_id']!r}, got {run['server_title']!r}",
+            )
+        expected_model = run["model"].split("#", 1)[0] if run.get("model") else None
+        if expected_model and run.get("server_model") != expected_model:
+            fail(
+                "session_model",
+                f"expected server model {expected_model!r}, got {run.get('server_model')!r}",
             )
 
     if strict and run["stderr_nonempty"]:
@@ -591,8 +611,8 @@ def ok(run, strict=False):
 _SUMMARY_RUN_KEYS = (
     "run_id", "nonce", "session", "model", "standalone", "exit_code", "timed_out",
     "elapsed_s", "session_bound", "event_count", "bad_json_lines", "stderr_nonempty",
-    "server_outcome", "server_title", "session_deleted", "last_assistant_message_id",
-    "finish_reasons", "final_trimmed", "match",
+    "server_outcome", "server_title", "server_model", "session_deleted",
+    "last_assistant_message_id", "finish_reasons", "final_trimmed", "match",
 )
 
 
@@ -604,10 +624,7 @@ def _summarize_run(run):
 
 def main(argv=None):
     args = parse_args(argv)
-    base = args.out / (
-        "double-tap-" + time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
-    )
-    base.mkdir(parents=True, exist_ok=True)
+    timeout_s = args.timeout if args.timeout is not None else TIMEOUT_S
 
     provenance = _collect_provenance(args.repo)
     pre = preflight(
@@ -624,7 +641,8 @@ def main(argv=None):
             "standalone": args.standalone,
             "strict": args.strict,
             "keep_sessions": args.keep_sessions,
-            "artifacts": str(base),
+            "timeout_s": timeout_s,
+            "artifacts": None,
             "preflight": pre,
             "blocked_reasons": pre["errors"],
             "failures": [
@@ -634,9 +652,13 @@ def main(argv=None):
             "warnings": [],
             "verdict": "BLOCKED",
         }
-        (base / "summary.json").write_text(json.dumps(summary, indent=2))
         print(json.dumps(summary, indent=2))
         return 2
+
+    base = args.out / (
+        "double-tap-" + time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
+    )
+    base.mkdir(parents=True, exist_ok=True)
 
     model = pre["model"]
     a = None
@@ -653,6 +675,7 @@ def main(argv=None):
             model,
             standalone=(args.standalone == "both"),
             keep_sessions=args.keep_sessions,
+            timeout_s=timeout_s,
         )
         b = run_agent(
             "b",
@@ -661,6 +684,7 @@ def main(argv=None):
             model,
             standalone=(args.standalone in ("b", "both")),
             keep_sessions=args.keep_sessions,
+            timeout_s=timeout_s,
         )
 
         distinct_nonces = a["nonce"] != b["nonce"]
@@ -715,6 +739,7 @@ def main(argv=None):
             "standalone": args.standalone,
             "strict": args.strict,
             "keep_sessions": args.keep_sessions,
+            "timeout_s": timeout_s,
             "artifacts": str(base),
             "preflight": pre,
             "run_a": _summarize_run(a),
@@ -751,6 +776,7 @@ def main(argv=None):
                 "standalone": args.standalone,
                 "strict": args.strict,
                 "keep_sessions": args.keep_sessions,
+                "timeout_s": timeout_s,
                 "artifacts": str(base),
                 "preflight": pre,
                 "run_a": _summarize_run(a),

@@ -84,12 +84,17 @@ FAKE_OPENCODE_SCRIPT = textwrap.dedent(
         rec = json.loads(rec_path.read_text())
         outcome = "failed" if mode == "bad_outcome" else "succeeded"
         title = "wrong-title" if mode == "bad_title" else rec["title"]
+        model_info = (
+            {"providerID": "otherprov", "id": "fallback-model"}
+            if mode == "bad_model"
+            else {"providerID": "testprov", "id": "test-model"}
+        )
         print(json.dumps({
             "info": {
                 "id": sid,
                 "outcome": outcome,
                 "title": title,
-                "model": {"providerID": "testprov", "id": "test-model"},
+                "model": model_info,
             },
             "messages": rec["messages"],
         }))
@@ -142,6 +147,8 @@ FAKE_OPENCODE_SCRIPT = textwrap.dedent(
             events.append({"type": "text", "sessionID": sid, "part": {"messageID": "msg_2", "text": nonce}})
         elif mode == "leak_b" and is_b:
             events.append({"type": "text", "sessionID": sid, "part": {"messageID": "msg_1", "text": f"{nonce} {nonce_a}"}})
+        elif mode == "punctuated_nonce":
+            events.append({"type": "text", "sessionID": sid, "part": {"messageID": "msg_1", "text": f"`{nonce}`."}})
         else:
             events.append({"type": "text", "sessionID": sid, "part": {"messageID": "msg_1", "text": nonce}})
 
@@ -220,7 +227,8 @@ class DoubleTapFaultInjectionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(summary["verdict"], "BLOCKED")
         self.assertIn("opencode binary not found on PATH", summary["blocked_reasons"])
-        self.assertTrue((Path(summary["artifacts"]) / "summary.json").is_file())
+        self.assertIsNone(summary["artifacts"])
+        self.assertEqual(list(self.out_dir.iterdir()), [])
 
     def test_blocked_when_flags_missing_or_unauthenticated(self):
         proc_flag, sum_flag = self._run_cli(mode="missing_flag")
@@ -263,6 +271,43 @@ class DoubleTapFaultInjectionTests(unittest.TestCase):
         proc_title, sum_title = self._run_cli(mode="bad_title")
         self.assertEqual(proc_title.returncode, 1)
         self.assertIn("session_title", {f["criterion"] for f in sum_title["failures"]})
+
+        proc_model, sum_model = self._run_cli(mode="bad_model")
+        self.assertEqual(proc_model.returncode, 1)
+        self.assertIn("session_model", {f["criterion"] for f in sum_model["failures"]})
+        self.assertEqual(sum_model["run_a"]["server_model"], "otherprov/fallback-model")
+
+    def test_normalized_nonce_accepts_backticks_and_trailing_period(self):
+        proc, summary = self._run_cli(mode="punctuated_nonce")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(summary["verdict"], "VERIFIED")
+        self.assertTrue(summary["run_a"]["match"])
+        self.assertTrue(summary["run_b"]["match"])
+
+    def test_cli_timeout_flag_and_meta_persisted_before_delete(self):
+        proc, summary = self._run_cli(["--timeout", "0.3"], mode="timeout")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(summary["verdict"], "FAILED")
+        self.assertEqual(summary["timeout_s"], 0.3)
+        self.assertEqual(summary["run_a"]["exit_code"], 124)
+        self.assertIn("timeout", {f["criterion"] for f in summary["failures"]})
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "FAKE_OC_MODE": "ok",
+                "FAKE_OC_STATE": str(self.state_dir),
+                "PATH": f"{self.bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            },
+        ), mock.patch.object(double_tap, "delete_session", side_effect=RuntimeError("delete hung")):
+            rc = double_tap.main(["--out", str(self.out_dir)])
+        self.assertEqual(rc, 1)
+        run_dirs = sorted(self.out_dir.glob("double-tap-*"))
+        meta_a_path = run_dirs[-1] / "a" / "meta.json"
+        self.assertTrue(meta_a_path.is_file())
+        meta_a = json.loads(meta_a_path.read_text())
+        self.assertTrue(meta_a["match"])
+        self.assertEqual(meta_a["server_model"], "testprov/test-model")
 
     def test_child_session_allowed_and_foreign_session_rejected(self):
         proc_child, sum_child = self._run_cli(mode="child_session")

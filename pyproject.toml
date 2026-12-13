@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "alpha-zero-general"
+version = "0.2.0"
+description = "A general AlphaZero implementation for arbitrary two-player board games."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=2.0",
+    "tqdm>=4.66",
+    "coloredlogs>=15.0",
+]
+
+[project.optional-dependencies]
+torch = ["torch>=2.2"]
+keras = ["tensorflow>=2.16"]
+yaml = ["PyYAML>=6.0"]
+
+[project.scripts]
+azg = "azg_cli:main"
+
+[tool.setuptools]
+py-modules = ["Arena", "Coach", "Game", "MCTS", "NeuralNet", "azg_cli", "main", "pit", "utils"]
+
+[tool.setuptools.packages.find]
+include = [
+    "connect4*",
+    "dotsandboxes*",
+    "gobang*",
+    "othello*",
+    "rts*",
+    "santorini*",
+    "tafl*",
+    "tictactoe*",
+    "tictactoe_3d*",
+]

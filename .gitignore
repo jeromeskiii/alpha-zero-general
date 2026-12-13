@@ -1,18 +1,24 @@
 *.pyc
+__pycache__/
 .DS_Store
 ._*
+
+.venv/
+*.egg-info/
+dist/
+build/
 
 /temp/
 /.project
 /.pydevproject
 
-# checkpoint
+# checkpoints & training shards
 checkpoints/
+*.examples
+examples_index.json
 
 # Double-Tap harness output
 double-tap/runs/
-__pycache__/
 
-# For PyCharm users
+# IDE
 .idea/
-

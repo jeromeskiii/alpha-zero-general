@@ -20,8 +20,17 @@ class Board():
     def __getitem__(self, index): 
         return np.array(self.getImage())[index]
 
-    def astype(self,t):
-        return np.array(self.getImage()).astype(t)
+    def getPlanes(self):
+        image = np.array(self.getImage(), dtype=np.float64)
+        player_plane = np.full((self.height, self.width), self.getPlayerToMove(), dtype=np.float64)
+        return np.stack([image, player_plane], axis=0)
+
+    def __array__(self, dtype=None, copy=None):
+        arr = self.getPlanes()
+        return arr.astype(dtype) if dtype is not None else arr
+
+    def astype(self, t):
+        return self.getPlanes().astype(t)
 
     def getCopy(self):
       gv=Tafl()

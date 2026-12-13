@@ -1,14 +1,13 @@
+import json
 import logging
 import os
-import sys
 from collections import deque
 from pickle import Pickler, Unpickler
-from random import shuffle
 
 import numpy as np
 from tqdm import tqdm
 
-from Arena import Arena
+from Arena import Arena, wilson_lower_bound
 from MCTS import MCTS
 
 log = logging.getLogger(__name__)
@@ -20,12 +19,14 @@ class Coach():
     in Game and NeuralNet. args are specified in main.py.
     """
 
-    def __init__(self, game, nnet, args):
+    def __init__(self, game, nnet, args, rng=None):
         self.game = game
         self.nnet = nnet
         self.pnet = self.nnet.__class__(self.game)  # the competitor network
         self.args = args
-        self.mcts = MCTS(self.game, self.nnet, self.args)
+        seed = getattr(args, 'seed', None)
+        self.rng = rng if rng is not None else np.random.default_rng(seed)
+        self.mcts = MCTS(self.game, self.nnet, self.args, rng=self.rng)
         self.trainExamplesHistory = []  # history of examples from args.numItersForTrainExamplesHistory latest iterations
         self.skipFirstSelfPlay = False  # can be overriden in loadTrainExamples()
 
@@ -55,18 +56,22 @@ class Coach():
             canonicalBoard = self.game.getCanonicalForm(board, self.curPlayer)
             temp = int(episodeStep < self.args.tempThreshold)
 
-            pi = self.mcts.getActionProb(canonicalBoard, temp=temp)
+            pi = self.mcts.getActionProb(canonicalBoard, temp=temp, add_root_noise=True)
             sym = self.game.getSymmetries(canonicalBoard, pi)
             for b, p in sym:
                 trainExamples.append([b, self.curPlayer, p, None])
 
-            action = np.random.choice(len(pi), p=pi)
+            action = int(self.rng.choice(len(pi), p=pi))
             board, self.curPlayer = self.game.getNextState(board, self.curPlayer, action)
 
             r = self.game.getGameEnded(board, self.curPlayer)
 
             if r != 0:
-                return [(x[0], x[2], r * ((-1) ** (x[1] != self.curPlayer))) for x in trainExamples]
+                is_draw = abs(r) < 1
+                return [
+                    (x[0], x[2], 0.0 if is_draw else r * ((-1) ** (x[1] != self.curPlayer)))
+                    for x in trainExamples
+                ]
 
     def learn(self):
         """
@@ -85,7 +90,7 @@ class Coach():
                 iterationTrainExamples = deque([], maxlen=self.args.maxlenOfQueue)
 
                 for _ in tqdm(range(self.args.numEps), desc="Self Play"):
-                    self.mcts = MCTS(self.game, self.nnet, self.args)  # reset search tree
+                    self.mcts = MCTS(self.game, self.nnet, self.args, rng=self.rng)  # reset search tree
                     iterationTrainExamples += self.executeEpisode()
 
                 # save the iteration examples to the history 
@@ -103,25 +108,41 @@ class Coach():
             trainExamples = []
             for e in self.trainExamplesHistory:
                 trainExamples.extend(e)
-            shuffle(trainExamples)
+            self.rng.shuffle(trainExamples)
 
-            # training new network, keeping a copy of the old one
-            self.nnet.save_checkpoint(folder=self.args.checkpoint, filename='temp.pth.tar')
-            self.pnet.load_checkpoint(folder=self.args.checkpoint, filename='temp.pth.tar')
-            pmcts = MCTS(self.game, self.pnet, self.args)
+            # training new network, keeping an in-memory copy of the old one when supported
+            prev_weights = (
+                self.nnet.get_weights_snapshot()
+                if hasattr(self.nnet, 'get_weights_snapshot')
+                else None
+            )
+            if prev_weights is not None and hasattr(self.pnet, 'load_weights_snapshot'):
+                self.pnet.load_weights_snapshot(prev_weights)
+            else:
+                self.nnet.save_checkpoint(folder=self.args.checkpoint, filename='temp.pth.tar')
+                self.pnet.load_checkpoint(folder=self.args.checkpoint, filename='temp.pth.tar')
+            pmcts = MCTS(self.game, self.pnet, self.args, rng=self.rng)
 
             self.nnet.train(trainExamples)
-            nmcts = MCTS(self.game, self.nnet, self.args)
+            nmcts = MCTS(self.game, self.nnet, self.args, rng=self.rng)
 
             log.info('PITTING AGAINST PREVIOUS VERSION')
             arena = Arena(lambda x: np.argmax(pmcts.getActionProb(x, temp=0)),
-                          lambda x: np.argmax(nmcts.getActionProb(x, temp=0)), self.game)
-            pwins, nwins, draws = arena.playGames(self.args.arenaCompare)
+                          lambda x: np.argmax(nmcts.getActionProb(x, temp=0)),
+                          self.game, rng=self.rng)
+            opening_plies = getattr(self.args, 'arenaOpeningPlies', 2)
+            pwins, nwins, draws = arena.playGames(self.args.arenaCompare, opening_plies=opening_plies)
 
-            log.info('NEW/PREV WINS : %d / %d ; DRAWS : %d' % (nwins, pwins, draws))
-            if pwins + nwins == 0 or float(nwins) / (pwins + nwins) < self.args.updateThreshold:
+            wilson_z = getattr(self.args, 'wilsonZ', 1.96)
+            wilson_threshold = getattr(self.args, 'wilsonThreshold', 0.5)
+            lb = wilson_lower_bound(nwins, pwins + nwins, z=wilson_z)
+            log.info('NEW/PREV WINS : %d / %d ; DRAWS : %d ; WILSON LB : %.4f' % (nwins, pwins, draws, lb))
+            if pwins + nwins == 0 or lb < wilson_threshold:
                 log.info('REJECTING NEW MODEL')
-                self.nnet.load_checkpoint(folder=self.args.checkpoint, filename='temp.pth.tar')
+                if prev_weights is not None and hasattr(self.nnet, 'load_weights_snapshot'):
+                    self.nnet.load_weights_snapshot(prev_weights)
+                else:
+                    self.nnet.load_checkpoint(folder=self.args.checkpoint, filename='temp.pth.tar')
             else:
                 log.info('ACCEPTING NEW MODEL')
                 self.nnet.save_checkpoint(folder=self.args.checkpoint, filename=self.getCheckpointFile(i))
@@ -132,26 +153,54 @@ class Coach():
 
     def saveTrainExamples(self, iteration):
         folder = self.args.checkpoint
-        if not os.path.exists(folder):
-            os.makedirs(folder)
-        filename = os.path.join(folder, self.getCheckpointFile(iteration) + ".examples")
-        with open(filename, "wb+") as f:
-            Pickler(f).dump(self.trainExamplesHistory)
-        f.closed
+        os.makedirs(folder, exist_ok=True)
+        if not self.trainExamplesHistory:
+            return
+        shard_name = f"iter_{iteration:06d}.examples"
+        shard_path = os.path.join(folder, shard_name)
+        with open(shard_path, "wb") as f:
+            Pickler(f).dump(self.trainExamplesHistory[-1])
+
+        index_path = os.path.join(folder, "examples_index.json")
+        shards = []
+        if os.path.isfile(index_path):
+            with open(index_path, "r") as f:
+                shards = json.load(f).get("shards", [])
+        if shard_name not in shards:
+            shards.append(shard_name)
+        max_hist = getattr(self.args, 'numItersForTrainExamplesHistory', 20)
+        shards = shards[-max_hist:]
+        with open(index_path, "w") as f:
+            json.dump({"shards": shards, "max_history": max_hist}, f, indent=2)
 
     def loadTrainExamples(self):
-        modelFile = os.path.join(self.args.load_folder_file[0], self.args.load_folder_file[1])
+        folder = self.args.load_folder_file[0]
+        index_path = os.path.join(folder, "examples_index.json")
+        if os.path.isfile(index_path):
+            log.info("Sharded trainExamples index found. Loading shards...")
+            with open(index_path, "r") as f:
+                shards = json.load(f).get("shards", [])
+            loaded = []
+            for shard_name in shards:
+                shard_path = os.path.join(folder, shard_name)
+                if os.path.isfile(shard_path):
+                    with open(shard_path, "rb") as sf:
+                        loaded.append(Unpickler(sf).load())
+            if loaded:
+                self.trainExamplesHistory = loaded
+                self.skipFirstSelfPlay = True
+                log.info(f'Loaded {len(loaded)} example shard(s).')
+                return
+
+        modelFile = os.path.join(folder, self.args.load_folder_file[1])
         examplesFile = modelFile + ".examples"
         if not os.path.isfile(examplesFile):
-            log.warning(f'File "{examplesFile}" with trainExamples not found!')
-            r = input("Continue? [y|n]")
-            if r != "y":
-                sys.exit()
-        else:
-            log.info("File with trainExamples found. Loading it...")
-            with open(examplesFile, "rb") as f:
-                self.trainExamplesHistory = Unpickler(f).load()
-            log.info('Loading done!')
+            log.warning(f'File "{examplesFile}" with trainExamples not found; continuing without preloaded examples.')
+            return
+        log.info("File with trainExamples found. Loading it...")
+        with open(examplesFile, "rb") as f:
+            self.trainExamplesHistory = Unpickler(f).load()
+        log.info('Loading done!')
 
-            # examples based on the model were already collected (loaded)
-            self.skipFirstSelfPlay = True
+        # examples based on the model were already collected (loaded)
+        self.skipFirstSelfPlay = True

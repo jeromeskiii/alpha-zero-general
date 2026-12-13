@@ -1,6 +1,5 @@
 from __future__ import print_function
 import sys
-sys.path.append('..')
 from Game import Game
 from .SantoriniLogic import Board
 import numpy as np
@@ -358,7 +357,7 @@ class SantoriniGame(Game):
 
 
     def stringRepresentation(self, board):
-        return board.tostring()
+        return board.tobytes()
 
     def stringRepresentationReadable(self, board):
         # Do not think this works.

@@ -1,3 +1,4 @@
+import argparse
 import logging
 
 import coloredlogs
@@ -25,16 +26,28 @@ args = dotdict({
     'load_model': False,
     'load_folder_file': ('/dev/models/8x100x50','best.pth.tar'),
     'numItersForTrainExamplesHistory': 20,
+    'seed': None,
 
 })
 
 
-def main():
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description='Train AlphaZero')
+    parser.add_argument('--seed', type=int, default=None, help='Random seed for reproducible runs')
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    cli_args = parse_args(argv)
+    if cli_args.seed is not None:
+        args['seed'] = cli_args.seed
+    rng = seed_everything(args.seed)
+
     log.info('Loading %s...', Game.__name__)
     g = Game(6)
 
     log.info('Loading %s...', nn.__name__)
-    nnet = nn(g)
+    nnet = nn(g, rng=rng)
 
     if args.load_model:
         log.info('Loading checkpoint "%s/%s"...', args.load_folder_file[0], args.load_folder_file[1])
@@ -43,7 +56,7 @@ def main():
         log.warning('Not loading a checkpoint!')
 
     log.info('Loading the Coach...')
-    c = Coach(g, nnet, args)
+    c = Coach(g, nnet, args, rng=rng)
 
     if args.load_model:
         log.info("Loading 'trainExamples' from file...")
